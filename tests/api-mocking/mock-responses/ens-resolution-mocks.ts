@@ -1,10 +1,8 @@
 /**
  * Mock responses for ENS resolution in E2E tests.
  *
- * Intercepts the eth_call RPC requests that resolve vitalik.eth:
- * 1. ENS Registry → resolver address
- * 2. Resolver → supportsInterface (EIP-1577)
- * 3. Resolver → contenthash (IPFS CID)
+ * Intercepts the eth_call RPC request that resolves vitalik.eth:
+ * ENS Universal Resolver → contenthash (IPFS CID)
  *
  * Also mocks the IPFS gateway fetch that validates + serves the resolved content.
  *
@@ -18,39 +16,20 @@ import { getDecodedProxiedURL } from '../../smoke-appium/notifications/utils/hel
 
 // --- Pre-computed constants ---
 
-// ENS Registry on mainnet
-const ENS_REGISTRY = '0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e';
-
-// Mainnet public resolver (real address, used as our mock resolver)
-const ENS_RESOLVER = '0x4976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41';
+// ENS Universal Resolver on mainnet
+const ENS_UNIVERSAL_RESOLVER = '0xeeeeeeee14d718c2b47d9923deab1335e144eeee';
 
 // Function selectors
-const SELECTOR_RESOLVER = '0x0178b8bf'; // resolver(bytes32)
-const SELECTOR_SUPPORTS_INTERFACE = '0x01ffc9a7'; // supportsInterface(bytes4)
-const SELECTOR_CONTENTHASH = '0xbc1c58d1'; // contenthash(bytes32)
+const SELECTOR_RESOLVE_WITH_GATEWAYS = '0xa1472844'; // resolveWithGateways(bytes,bytes,string[])
+const SELECTOR_CONTENTHASH = 'bc1c58d1'; // contenthash(bytes32)
 
-// Interface IDs checked by resolver.js
-const INTERFACE_EIP1577 = 'bc1c58d1'; // contenthash support
-const INTERFACE_LEGACY = 'd8389dc5'; // legacy content support
-
-// ABI-encoded responses (pre-computed via ethers.utils.defaultAbiCoder)
-// resolver(bytes32) → address
-const RESOLVER_RESULT =
-  '0x0000000000000000000000004976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41';
-
-// supportsInterface → true
-const SUPPORTS_TRUE =
-  '0x0000000000000000000000000000000000000000000000000000000000000001';
-
-// supportsInterface → false
-const SUPPORTS_FALSE =
-  '0x0000000000000000000000000000000000000000000000000000000000000000';
-
-// contenthash(bytes32) → bytes (EIP-1577 encoded IPFS CID)
+// ABI-encoded response (pre-computed via viem's encodeFunctionResult)
+// resolveWithGateways(bytes,bytes,string[]) → (bytes result, address resolver)
+// The result is the ABI-encoded contenthash(bytes32) → bytes (EIP-1577 encoded IPFS CID)
 // Encodes CIDv0 QmRAQB6YaCyidP37UdDnjFY5vQuiBrcqdyoW1CuDgwxkD4
 // which decodes to CIDv1 base32: bafybeibj6lixxzqtsb45ysdjnupvqkufgdvzqbnvmhw2kf7cfkesy7r7d4
 const CONTENTHASH_RESULT =
-  '0x00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026e3010170122029f2d17be6139079dc48696d1f582a8530eb9805b561eda517e22a892c7e3f1f0000000000000000000000000000000000000000000000000000';
+  '0x00000000000000000000000000000000000000000000000000000000000000400000000000000000000000004976fb03c32e5b8cfe2b6ccb31c09ba78ebaba41000000000000000000000000000000000000000000000000000000000000008000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026e3010170122029f2d17be6139079dc48696d1f582a8530eb9805b561eda517e22a892c7e3f1f0000000000000000000000000000000000000000000000000000';
 
 // The CIDv0 that contentHash.decode() returns (used by the app to construct gateway URL)
 export const ENS_IPFS_CID_V0 = 'QmRAQB6YaCyidP37UdDnjFY5vQuiBrcqdyoW1CuDgwxkD4';
@@ -105,29 +84,13 @@ function handleEnsEthCall(body: JsonRpcRequest): string | null {
 
   if (!to || !data) return null;
 
-  // Step 1: ENS Registry — resolver(bytes32)
-  if (to === ENS_REGISTRY && data.startsWith(SELECTOR_RESOLVER)) {
-    return RESOLVER_RESULT;
-  }
-
-  // Steps 2 & 3: Resolver contract
-  if (to === ENS_RESOLVER) {
-    // supportsInterface(bytes4)
-    if (data.startsWith(SELECTOR_SUPPORTS_INTERFACE)) {
-      // Check which interface is being queried (bytes after selector + padding)
-      // The interfaceID is in the first 4 bytes of the first arg (bytes4 padded to 32 bytes)
-      // data = 0x01ffc9a7 + 32-byte padded interfaceId
-      // interfaceId starts at offset 10 (0x + 8 selector chars) for 8 hex chars
-      const interfaceId = data.substring(10, 18);
-      if (interfaceId === INTERFACE_EIP1577) return SUPPORTS_TRUE;
-      if (interfaceId === INTERFACE_LEGACY) return SUPPORTS_FALSE;
-      return SUPPORTS_FALSE;
-    }
-
-    // contenthash(bytes32)
-    if (data.startsWith(SELECTOR_CONTENTHASH)) {
-      return CONTENTHASH_RESULT;
-    }
+  // ENS Universal Resolver — resolveWithGateways(name, contenthash(node), gateways)
+  if (
+    to === ENS_UNIVERSAL_RESOLVER &&
+    data.startsWith(SELECTOR_RESOLVE_WITH_GATEWAYS) &&
+    data.includes(SELECTOR_CONTENTHASH)
+  ) {
+    return CONTENTHASH_RESULT;
   }
 
   return null;

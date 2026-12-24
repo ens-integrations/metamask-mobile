@@ -1,41 +1,89 @@
-import namehash from 'eth-ens-namehash';
-import Eth from '@metamask/ethjs-query';
-import EthContract from '@metamask/ethjs-contract';
-import registryAbi from './contracts/registry';
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  createPublicClient,
+  custom,
+  decodeFunctionResult,
+  encodeFunctionData,
+  toHex,
+} from 'viem';
+import { namehash, normalize, packetToBytes } from 'viem/ens';
 import resolverAbi from './contracts/resolver';
+import universalResolverAbi from './contracts/universal-resolver';
 import contentHash from 'content-hash';
 import multihash from 'multihashes';
+import { toUnicode } from 'punycode/';
 import Engine from '../../core/Engine';
 import { IPFS_GATEWAY_DISABLED_ERROR } from '../../components/Views/BrowserTab/constants';
+import { ENS_UNIVERSAL_RESOLVER_ADDRESS } from '../../constants/ens';
+
+// Tells viem to make the CCIP-Read (ERC-3668) gateway requests itself, instead
+// of sending them through a batch gateway
+const LOCAL_BATCH_GATEWAY_URL = 'x-batch-gateway:true';
 
 export default async function resolveEnsToIpfsContentId({
   provider,
   name,
   chainId,
 }) {
-  const eth = new Eth(provider);
-  const hash = namehash.hash(name);
-  const contract = new EthContract(eth);
-  // lookup registry
-  const registryAddress = getRegistryForChainId(chainId);
-  if (!registryAddress) {
+  const universalResolverAddress = getUniversalResolverForChainId(chainId);
+  if (!universalResolverAddress) {
     throw new Error(
       `EnsIpfsResolver - no known ens-ipfs registry for chainId "${chainId}"`,
     );
   }
-  const Registry = contract(registryAbi).at(registryAddress);
-  // lookup resolver
-  const resolverLookupResult = await Registry.resolver(hash);
-  const resolverAddress = resolverLookupResult[0];
-  if (hexValueIsEmpty(resolverAddress)) {
-    throw new Error(`EnsIpfsResolver - no resolver found for name "${name}"`);
-  }
-  const Resolver = contract(resolverAbi).at(resolverAddress);
-  const isEIP1577Compliant = await Resolver.supportsInterface('0xbc1c58d1');
-  const isLegacyResolver = await Resolver.supportsInterface('0xd8389dc5');
-  if (isEIP1577Compliant[0]) {
-    const contentLookupResult = await Resolver.contenthash(hash);
-    const rawContentHash = contentLookupResult[0];
+  const client = createPublicClient({
+    // NetworkController already retries failed requests
+    transport: custom(provider, { retryCount: 0 }),
+  });
+  // Hostnames with non-ASCII characters are in punycode, which is not valid in
+  // ENS names
+  const normalizedName = normalize(toUnicode(name));
+
+  // Reads a record of the name, or returns undefined if its resolver does not
+  // support that type of record
+  const readRecord = async (functionName) => {
+    try {
+      const [result] = await client.readContract({
+        address: universalResolverAddress,
+        abi: universalResolverAbi,
+        functionName: 'resolveWithGateways',
+        args: [
+          toHex(packetToBytes(normalizedName)),
+          encodeFunctionData({
+            abi: resolverAbi,
+            functionName,
+            args: [namehash(normalizedName)],
+          }),
+          [LOCAL_BATCH_GATEWAY_URL],
+        ],
+      });
+      return decodeFunctionResult({
+        abi: resolverAbi,
+        functionName,
+        data: result,
+      });
+    } catch (error) {
+      const errorName = getRevertErrorName(error);
+      if (errorName === 'UnsupportedResolverProfile') {
+        return undefined;
+      }
+      if (errorName === 'ResolverNotFound') {
+        throw new Error(
+          `EnsIpfsResolver - no resolver found for name "${name}"`,
+        );
+      }
+      throw error;
+    }
+  };
+
+  const rawContentHash = await readRecord('contenthash');
+  if (rawContentHash !== undefined) {
+    if (hexValueIsEmpty(rawContentHash)) {
+      throw new Error(
+        `EnsIpfsResolver - no content ID found for name "${name}"`,
+      );
+    }
     const decodedContentHash = contentHash.decode(rawContentHash);
     const type = contentHash.getCodec(rawContentHash);
     if (!Engine.context.PreferencesController.state.isIpfsGatewayEnabled) {
@@ -43,10 +91,10 @@ export default async function resolveEnsToIpfsContentId({
     }
     return { type, hash: decodedContentHash };
   }
-  if (isLegacyResolver[0]) {
-    // lookup content id
-    const contentLookupResult = await Resolver.content(hash);
-    const content = contentLookupResult[0];
+
+  // lookup content id on legacy resolvers
+  const content = await readRecord('content');
+  if (content !== undefined) {
     if (hexValueIsEmpty(content)) {
       throw new Error(
         `EnsIpfsResolver - no content ID found for name "${name}"`,
@@ -70,6 +118,16 @@ export default async function resolveEnsToIpfsContentId({
   );
 }
 
+function getRevertErrorName(error) {
+  if (!(error instanceof BaseError)) {
+    return undefined;
+  }
+  const revertError = error.walk(
+    (cause) => cause instanceof ContractFunctionRevertedError,
+  );
+  return revertError?.data?.errorName;
+}
+
 function hexValueIsEmpty(value) {
   return [
     undefined,
@@ -80,14 +138,12 @@ function hexValueIsEmpty(value) {
   ].includes(value);
 }
 
-function getRegistryForChainId(chainId) {
+function getUniversalResolverForChainId(chainId) {
   switch (chainId) {
-    // mainnet
+    // mainnet and sepolia
     case '0x1':
-      return '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e';
-    // sepolia
     case '0xaa36a7':
-      return '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e';
+      return ENS_UNIVERSAL_RESOLVER_ADDRESS;
     default:
       return null;
   }
