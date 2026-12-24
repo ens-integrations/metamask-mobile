@@ -54,7 +54,7 @@ const createProvider = (records: Record<string, () => Hex>) => ({
     async ({ params }: { method: string; params: [{ data: Hex }] }) => {
       const [, data] = decodeResolveArgs(params[0].data);
       const record = decodeFunctionData({ abi: resolverAbi, data });
-      return records[record.functionName as string]();
+      return records[record.functionName]();
     },
   ),
 });
@@ -88,6 +88,26 @@ describe('resolveEnsToIpfsContentId', () => {
     expect(name).toBe('0x07766974616c696b0365746800');
     expect(decodeFunctionData({ abi: resolverAbi, data }).args).toStrictEqual([
       namehash('vitalik.eth'),
+    ]);
+  });
+
+  it('decodes punycode hostnames', async () => {
+    const provider = createProvider({
+      contenthash: () => encodeResult('bytes', CONTENTHASH),
+    });
+
+    const result = await resolveEnsToIpfsContentId({
+      provider,
+      name: 'xn--mnchen-3ya.eth',
+      chainId: '0x1',
+    });
+
+    expect(result).toStrictEqual({ type: 'ipfs-ns', hash: CID });
+    const [, data] = decodeResolveArgs(
+      provider.request.mock.calls[0][0].params[0].data,
+    );
+    expect(decodeFunctionData({ abi: resolverAbi, data }).args).toStrictEqual([
+      namehash('münchen.eth'),
     ]);
   });
 

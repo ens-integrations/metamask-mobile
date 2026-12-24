@@ -54,6 +54,22 @@ function createEnsClient() {
 }
 
 /**
+ * Check that an ENS name is normalized (ENSIP-15). The Universal Resolver does
+ * not check this for primary names, and a name that is not normalized can look
+ * the same as another name.
+ *
+ * @param {string} name - The name to check.
+ * @returns {boolean} Whether the name is normalized.
+ */
+function isNormalizedName(name) {
+  try {
+    return normalize(name) === name;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Get a cached ENS name.
  *
  * @param {string} address - The address to lookup.
@@ -91,7 +107,7 @@ export async function doENSReverseLookup(address, chainId) {
         address,
         universalResolverAddress: ENS_UNIVERSAL_RESOLVER_ADDRESS,
       });
-      if (name) {
+      if (name && isNormalizedName(name)) {
         ENSCache.cache[networkId + address] = { name, timestamp: Date.now() };
         return name;
       }

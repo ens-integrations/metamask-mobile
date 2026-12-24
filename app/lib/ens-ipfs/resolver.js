@@ -12,6 +12,7 @@ import resolverAbi from './contracts/resolver';
 import universalResolverAbi from './contracts/universal-resolver';
 import contentHash from 'content-hash';
 import multihash from 'multihashes';
+import { toUnicode } from 'punycode/';
 import Engine from '../../core/Engine';
 import { IPFS_GATEWAY_DISABLED_ERROR } from '../../components/Views/BrowserTab/constants';
 import { ENS_UNIVERSAL_RESOLVER_ADDRESS } from '../../constants/ens';
@@ -35,7 +36,9 @@ export default async function resolveEnsToIpfsContentId({
     // NetworkController already retries failed requests
     transport: custom(provider, { retryCount: 0 }),
   });
-  const normalizedName = normalize(name);
+  // Hostnames with non-ASCII characters are in punycode, which is not valid in
+  // ENS names
+  const normalizedName = normalize(toUnicode(name));
 
   // Reads a record of the name, or returns undefined if its resolver does not
   // support that type of record
@@ -137,9 +140,8 @@ function hexValueIsEmpty(value) {
 
 function getUniversalResolverForChainId(chainId) {
   switch (chainId) {
-    // mainnet
+    // mainnet and sepolia
     case '0x1':
-    // sepolia
     case '0xaa36a7':
       return ENS_UNIVERSAL_RESOLVER_ADDRESS;
     default:

@@ -142,6 +142,16 @@ describe('doENSReverseLookup', () => {
     });
   });
 
+  it.each(['vitalik\u200b.eth', '\u200cvitalik.eth', 'Vitalik.eth'])(
+    'ignores a primary name that is not normalized: %j',
+    async (name) => {
+      mockRequest.mockResolvedValue(encodeNameResult(name));
+
+      expect(await doENSReverseLookup(mockAddress, '0x1')).toBeUndefined();
+      expect(getCachedENSName(mockAddress, '0x1')).toBeUndefined();
+    },
+  );
+
   it('returns undefined if the name does not resolve to the address', async () => {
     mockRequest.mockRejectedValue(
       Object.assign(new Error('Internal JSON-RPC error.'), {
